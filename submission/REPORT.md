@@ -1,7 +1,8 @@
 # LAB 22 · Báo cáo: engine + quant nào cho Trợ lý Vận hành trên máy của chúng tôi?
 
-Nhóm: [điền tên, 1–3 người] · Máy: [điền chip, RAM, GPU nếu có] · Engine + phiên bản: [điền, ví dụ llama.cpp b12977]
-Model: [điền, ví dụ Qwen3-8B] · Ngày đo: [điền]
+Nhóm **Mây Xanh** (hung309911) · Ryzen 7 4800H, RAM khả dụng 15,42 GiB, GeForce GTX 1650 4 GiB
+
+Model **Qwen3-0.6B** (tier smoke) · Engine dự kiến **llama.cpp b12977**
 
 ## Khuyến nghị
 
@@ -20,7 +21,7 @@ Model: [điền, ví dụ Qwen3-8B] · Ngày đo: [điền]
 
 ## 2 · Thứ tự prompt
 
-[điền: TTFT trung vị của A, B (reuse 0), B (reuse 256) và cache_n. Trước khi đo bạn dự đoán gì? Kết quả có khác dự đoán không, vì sao?]
+Dự đoán trước khi chạy. A giữ khối hệ thống và schema ở đầu nên sẽ tái dùng phần lớn token và giảm TTFT. B đổi giờ gần đầu nên sẽ phải tính lại gần trọn prompt. Với B, reuse 256 có thể dịch KV của đoạn khớp đã lưu, nhưng mình dự đoán nó khó khôi phục cả khối cố định khi vị trí sai khác đầu tiên vẫn chứa token mới của lượt hiện tại.
 
 ![TTFT theo lượt](../results/prompt_order.svg)
 
@@ -33,6 +34,8 @@ Ngưỡng (đã ghi trong `submission/gate.json` trước khi đo): [điền ba 
 ![Quant ladder](../results/quant.svg)
 
 ## 4 · Knee
+
+SLO định trước khi chạy gồm p95 TTFT ≤ 2,0 s và p95 của ITL trung bình theo từng request ≤ 100 ms. Knee là mức tải cao nhất trong dãy liên tiếp từ thấp lên còn đạt cả hai ngưỡng, không lỗi và hàng chờ ổn định.
 
 [điền: p95 TTFT theo rate cho từng -np, knee của từng đường, đổi lại ITL thế nào khi thêm slot.]
 

@@ -10,8 +10,8 @@ p50/p95 TTFT, decode rhythm (ITL), throughput and goodput under your SLO.
   python steps/4_sweep.py --model ... --np 1 2 4 --rates 0.1 0.2 0.4 0.8 --n 16
   python steps/4_sweep.py --model ... --prefix unique     # every request a different 3k prefix (no cache help)
 
-Time budget: auto rates are 0.5–4 × what one slot serves alone, 20 requests each (p95 of 20 = 19th value), and a level stops the
-ladder once p95 TTFT passes 2.5 × SLO, measured on a MacBook Air M4 16 GB with Qwen3-8B Q4_K_M: -np 1 2 4 ≈ 16 min, warm-up included.
+Auto rates are 0.5–3 × what one slot serves alone, with 20 requests each (p95 of 20 = 19th value). After four rates,
+the ladder can stop when p95 TTFT passes 2.5 × SLO or the last two levels both show a growing queue.
 
 Write the SLO before you look (--slo-ttft, --slo-itl, defaults 2 s and 0.1 s). Same input and output length at
 every level: --n-predict tokens with ignore_eos, so a "fast" level is not just one that answered shorter.
@@ -59,7 +59,7 @@ def main():
     ap.add_argument("--n-predict", type=int, default=32)
     ap.add_argument("--prefix", choices=["shared", "unique"], default="shared")
     ap.add_argument("--slo-ttft", type=float, default=2.0)
-    ap.add_argument("--slo-itl", type=float, default=0.1)
+    ap.add_argument("--slo-itl", type=float, default=0.1, help="giây; ngưỡng p95 của ITL trung bình từng request")
     ap.add_argument("--burstiness", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=22)
     ap.add_argument("--stop-factor", type=float, default=2.5, help="bỏ các rate cao hơn khi p95 TTFT > factor × SLO")
@@ -69,6 +69,7 @@ def main():
     model = find_model(a.model, "*Q4_K_M*.gguf")
     make = payload_fn(a.prefix, a.n_predict)
     per_slot = 4096 if a.n_predict <= 512 else 8192  # 3k-token prompt + output must fit in one slot
+    request_fields = ("ok", "ttft_s", "e2e_s", "itl_mean_s", "n_out", "prompt_n", "cache_n")
 
     rates, curves = a.rates, []
     for np_ in a.np:
@@ -91,15 +92,18 @@ def main():
                 # same seed at every level and every -np: one arrival pattern, only squeezed faster (common random numbers)
                 res, wall = asyncio.run(run_open_loop(url, make, rate, a.n, seed=a.seed, burstiness=a.burstiness, timeout=a.timeout))
                 s = summarize(res, wall, a.slo_ttft, a.slo_itl, offered_rps=rate)
-                pts.append({"rate": rate, **s, "requests": [{k: x.row()[k] for k in ("ok", "ttft_s", "e2e_s", "prompt_n", "cache_n")}
+                pts.append({"rate": rate, **s, "requests": [{k: v for k, v in x.row().items() if k in request_fields}
                                                              for x in res]})
                 print(f"  -np {np_}  rate {rate:6.3f}/s  p95 TTFT {s['ttft_p95_s'] or math.nan:7.2f}s  ITL p50 "
                       f"{(s['itl_p50_s'] or math.nan) * 1000:5.0f}ms  xong {s['achieved_rps']:.2f}/s  goodput {s['goodput_rps'] or 0:.3f}/s"
                       f"{'' if s['stable'] else '  ⚠ hàng chờ đang dài ra'}{'  lỗi ' + str(s['n_err']) if s['n_err'] else ''}")
-                if (s["ttft_p95_s"] and s["ttft_p95_s"] > a.stop_factor * a.slo_ttft) or (s["stable"] is False and len(pts) >= 2
-                                                                                         and pts[-2].get("stable") is False):
-                    break  # two unstable levels in a row: the rest of the ladder only costs time
-        k = knee(pts, a.slo_ttft)
+                ttft = s["ttft_p95_s"]
+                if len(pts) >= 4 and (
+                    (ttft is not None and ttft > a.stop_factor * a.slo_ttft)
+                    or all(point["stable"] is False for point in pts[-2:])
+                ):
+                    break
+        k = knee(pts, a.slo_ttft, slo_itl=a.slo_itl)
         curves.append({"np": np_, "ctx": per_slot * np_, "argv": [argv[0].split("/")[-1]] + argv[1:], "points": pts, "knee_rate": k})
 
     print(table([[c["np"], c["knee_rate"], max((p["goodput_rps"] or 0) for p in c["points"]),
@@ -113,8 +117,9 @@ def main():
     svgplot.lines(ROOT / "results" / "sweep.svg",
                   [{"name": f"-np {c['np']}", "pts": [(p["rate"], p["ttft_p95_s"]) for p in c["points"]]} for c in curves],
                   title=f"p95 TTFT theo tốc độ đến (open-loop, {a.prefix} prefix)", xlabel="request/giây", ylabel="p95 TTFT (s)",
-                  hline=(a.slo_ttft, f"SLO {a.slo_ttft:g} s"), marks=marks, ymax=max(a.slo_ttft * a.stop_factor, a.slo_ttft * 1.5))
-    save("sweep.json", stamp(f"llama.cpp {version()}", model=model.split("/")[-1], slo={"ttft_p95_s": a.slo_ttft, "itl_s": a.slo_itl},
+                  hline=(a.slo_ttft, f"SLO {a.slo_ttft:g} s"), marks=marks)
+    slo = {"ttft_p95_s": a.slo_ttft, "itl_s": a.slo_itl, "itl_stat": "p95 of per-request mean"}
+    save("sweep.json", stamp(f"llama.cpp {version()}", model=model.split("/")[-1], slo=slo,
                              load={"kind": "open-loop poisson", "burstiness": a.burstiness, "n_per_rate": a.n, "n_predict": a.n_predict,
                                    "ignore_eos": True, "prefix": a.prefix, "seed": a.seed}, rates=rates, curves=curves))
 

@@ -107,6 +107,16 @@ def test_summarize_flags_a_growing_queue():
     assert load.summarize(steady, wall_s=9.0, slo_ttft=2, slo_itl=0.1, offered_rps=4.0)["stable"] is False
 
 
+def test_knee_stops_when_itl_misses_its_slo():
+    points = [
+        {"rate": 1, "ttft_p95_s": 0.5, "itl_p95_s": 0.1},
+        {"rate": 2, "ttft_p95_s": 1.0, "itl_p95_s": 0.11},
+        {"rate": 3, "ttft_p95_s": 1.5, "itl_p95_s": 0.08},
+    ]
+    assert load.knee(points, 2.0, slo_itl=0.1) == 1
+    assert load.knee(points, 2.0) == 3
+
+
 def test_summarize_goodput_counts_only_requests_inside_both_slos():
     from servekit.client import Result
     rs = [Result(ok=True, ttft=0.5, itl=[0.05] * 3, n_out=4), Result(ok=True, ttft=2.5, itl=[0.05], n_out=2),
